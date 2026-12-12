@@ -106,6 +106,11 @@ class Config:
 
     # --- Application ---
     port_admin: int = 8765
+    # Accès à l'interface depuis Internet (tunnel Cloudflare) : mot de passe obligatoire, 16 caractères minimum.
+    # Vide = interface accessible uniquement depuis ce Mac (127.0.0.1).
+    admin_mot_de_passe: str = ""
+    # Noms d'hôte publics acceptés, séparés par des virgules ; « .trycloudflare.com » accepte tout sous-domaine.
+    admin_hotes_publics: str = ".trycloudflare.com"
     port_desinscription: int = 8766
     hote_desinscription: str = "127.0.0.1"
     dossier_donnees: str = ""
@@ -121,7 +126,7 @@ class Config:
 
     def publique(self) -> dict:
         """Valeurs affichables dans l'interface (jamais les secrets)."""
-        secrets = {"smtp_mot_de_passe", "imap_mot_de_passe", "secret_desinscription", "anthropic_api_key", "apify_token", "desinscription_jeton_synchro"}
+        secrets = {"smtp_mot_de_passe", "imap_mot_de_passe", "secret_desinscription", "anthropic_api_key", "apify_token", "desinscription_jeton_synchro", "admin_mot_de_passe"}
         out = {}
         for f in fields(self):
             v = getattr(self, f.name)

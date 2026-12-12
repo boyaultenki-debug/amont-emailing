@@ -1,7 +1,9 @@
 """Deux serveurs HTTP (bibliothèque standard) :
 
 - ADMIN (127.0.0.1:8765) : l'interface web et son API. Écoute uniquement en local,
-  exige un jeton dans chaque requête d'API et vérifie l'en-tête Host.
+  exige un jeton dans chaque requête d'API et vérifie l'en-tête Host. Accès distant possible
+  par un tunnel HTTPS (ADMIN_HOTES_PUBLICS), uniquement avec ADMIN_MOT_DE_PASSE (session 12 h,
+  cookie HttpOnly/Secure/SameSite=Strict, 10 essais ratés = blocage 15 min).
 - PUBLIC (127.0.0.1:8766) : uniquement la page de désinscription. C'est le seul
   port à exposer sur Internet (via un tunnel ou un reverse proxy HTTPS).
 """
@@ -12,6 +14,7 @@ import json
 import re
 import secrets
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +23,8 @@ from urllib.parse import parse_qs, urlsplit
 from moteur import boite, campagne, controles, desinscription, ia, pipeline, prospects, redaction, sources, suivi
 from moteur.outils import email_valide, iso, maintenant, normaliser_email
 
+LONGUEUR_MDP = 16
+DUREE_SESSION = 12 * 3600
 STATIQUE = Path(__file__).resolve().parent / "static"
 FICHIERS = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8"}
 TAILLE_MAX = 10 * 1024 * 1024
@@ -34,6 +39,9 @@ class Application:
         self.expediteur = expediteur
         self.jeton = secrets.token_urlsafe(24)
         self.options_pipeline: dict = {}     # injection pour les tests (navigateur, source, IA factice)
+        self.sessions: dict = {}             # accès distant : jeton de session -> expiration (monotonic)
+        self.echecs: list = []               # horodatages des mots de passe refusés (anti force brute)
+        self.verrou = threading.Lock()
 
     def problemes_reel(self) -> list:
         return controles.bloquants(controles.verifier(self.cfg, "reel", self.expediteur))
@@ -299,15 +307,82 @@ class Admin(BaseHTTPRequestHandler):
     def _json(self, code, obj):
         self._envoyer(code, json.dumps(obj, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
 
-    def _hote_ok(self) -> bool:
+    def _hote_local(self) -> bool:
         port = self.server.server_address[1]
         return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
 
+    def _hote_distant(self) -> bool:
+        """Hôte public autorisé (tunnel), seulement si un mot de passe solide est configuré."""
+        if len(self.app.cfg.admin_mot_de_passe) < LONGUEUR_MDP:
+            return False
+        hote = self.headers.get("Host", "").split(":")[0].lower()
+        for h in (x.strip().lower() for x in self.app.cfg.admin_hotes_publics.split(",") if x.strip()):
+            if hote == h or (h.startswith(".") and hote.endswith(h) and len(hote) > len(h)):
+                return True
+        return False
+
+    def _session_ok(self) -> bool:
+        cookie = self.headers.get("Cookie", "")
+        m = re.search(r"(?:^|;\s*)session=([A-Za-z0-9_-]+)", cookie)
+        if not m:
+            return False
+        with self.app.verrou:
+            fin = self.app.sessions.get(m.group(1))
+            if fin is None or fin < time.monotonic():
+                self.app.sessions.pop(m.group(1), None)
+                return False
+        return True
+
+    def _page_connexion(self, code=200, message=""):
+        msg = f'<p class="err">{html.escape(message)}</p>' if message else ""
+        page = (f'<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<meta name="robots" content="noindex"><title>Connexion</title><style>body{{font-family:-apple-system,Segoe UI,Roboto,sans-serif;'
+                f'background:#f4f4f2;margin:0}}main{{max-width:360px;margin:15vh auto;background:#fff;border-radius:10px;padding:28px;'
+                f'box-shadow:0 1px 3px rgba(0,0,0,.08)}}h1{{font-size:20px;margin:0 0 16px}}input{{width:100%;box-sizing:border-box;padding:10px;'
+                f'font-size:16px;border:1px solid #ccc;border-radius:6px;margin:0 0 12px}}button{{width:100%;padding:11px;font-size:16px;border:0;'
+                f'border-radius:6px;background:#C2451F;color:#fff;font-weight:600}}.err{{color:#b00020}}</style></head><body><main>'
+                f'<h1>Emailing B2B</h1>{msg}<form method="post" action="/connexion"><input type="password" name="mdp" '
+                f'placeholder="Mot de passe" autocomplete="current-password" autofocus required><button>Se connecter</button></form></main></body></html>')
+        self._envoyer(code, page.encode(), "text/html; charset=utf-8",
+                      {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+                       "X-Robots-Tag": "noindex"})
+
+    def _connexion(self):
+        n = min(int(self.headers.get("Content-Length") or 0), 4096)
+        mdp = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("mdp") or [""])[0]
+        now = time.monotonic()
+        with self.app.verrou:
+            self.app.echecs = [t for t in self.app.echecs if now - t < 900]
+            bloque = len(self.app.echecs) >= 10
+        if bloque:
+            return self._page_connexion(429, "Trop d'essais. Réessayez dans 15 minutes.")
+        if not secrets.compare_digest(mdp.encode(), self.app.cfg.admin_mot_de_passe.encode()):
+            with self.app.verrou:
+                self.app.echecs.append(now)
+            time.sleep(1)
+            return self._page_connexion(401, "Mot de passe incorrect.")
+        jeton = secrets.token_urlsafe(32)
+        with self.app.verrou:
+            self.app.sessions = {k: v for k, v in self.app.sessions.items() if v > now}
+            self.app.sessions[jeton] = now + DUREE_SESSION
+        self.app.base.evenement("Connexion à l'interface depuis Internet", "info")
+        self._envoyer(303, b"", "text/plain", {"Location": "/",
+                      "Set-Cookie": f"session={jeton}; Path=/; Max-Age={DUREE_SESSION}; HttpOnly; Secure; SameSite=Strict"})
+
     def _traiter(self, methode):
-        if not self._hote_ok():
-            return self._envoyer(403, "Hôte refusé".encode(), "text/plain; charset=utf-8")
         url = urlsplit(self.path)
         chemin = url.path
+        if not self._hote_local():
+            if not self._hote_distant():
+                return self._envoyer(403, "Hôte refusé".encode(), "text/plain; charset=utf-8")
+            if methode == "POST" and chemin == "/connexion":
+                return self._connexion()
+            if not self._session_ok():
+                if methode == "GET" and chemin == "/":
+                    return self._page_connexion()
+                if chemin.startswith("/api/"):
+                    return self._json(401, {"erreur": "Session expirée : rechargez la page."})
+                return self._envoyer(303, b"", "text/plain", {"Location": "/"})
         if methode == "GET" and chemin == "/":
             page = (STATIQUE / "index.html").read_text(encoding="utf-8").replace("__JETON__", self.app.jeton)
             return self._envoyer(200, page.encode(), "text/html; charset=utf-8",

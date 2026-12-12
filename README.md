@@ -234,3 +234,16 @@ web/static/               interface (HTML, CSS, JS sans framework)
 ```
 
 **Pièces jointes PDF (plus tard)** : `composition.construire()` accepte déjà `pieces_jointes=[PieceJointe(nom, contenu, "application/pdf")]`. Il restera à stocker les fichiers par campagne, à ajouter un champ dans l'interface et à les transmettre dans `Moteur.message()`. Attention : une pièce jointe dans un premier email froid dégrade la délivrabilité. Mieux vaut la réserver à la relance, ou mettre un lien.
+
+## Accès depuis Internet (interface protégée par mot de passe)
+
+Par défaut, l'interface n'est joignable que depuis ce Mac. Pour l'ouvrir ailleurs (téléphone, autre ordinateur) :
+
+1. Dans `.env` : `ADMIN_MOT_DE_PASSE=` (16 caractères minimum) et `ADMIN_HOTES_PUBLICS=.trycloudflare.com`.
+2. Lancez l'application (`python3 app.py`), puis le tunnel : `cloudflared tunnel --url http://127.0.0.1:8765`.
+3. Ouvrez l'adresse `https://….trycloudflare.com` affichée et connectez-vous.
+
+Protection : sans mot de passe solide, tout hôte public est refusé ; session de 12 h (cookie HttpOnly, Secure,
+SameSite=Strict) ; 10 essais ratés = blocage 15 min ; chaque connexion apparaît dans le journal des événements.
+Limites : l'adresse trycloudflare change à chaque lancement du tunnel et le Mac doit rester allumé. Avec un domaine
+sur Cloudflare, préférez un tunnel nommé (`admin.votre-domaine.fr`) protégé par Cloudflare Access.
