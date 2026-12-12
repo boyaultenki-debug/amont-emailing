@@ -1,0 +1,20 @@
+{
+  // Page de désinscription toujours en ligne. Rien n'est déployé tant que vous ne lancez pas « npx wrangler deploy ».
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "desinscription",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Quand le domaine sera sur Cloudflare, décommentez pour servir https://desinscription.<votre-domaine>/
+  // "routes": [{ "pattern": "desinscription.votre-domaine.fr", "custom_domain": true }],
+  "kv_namespaces": [
+    // Remplacez par l'id affiché par : npx wrangler kv namespace create DESINSCRITS
+    { "binding": "DESINSCRITS", "id": "04addc96f66344d0bca039df9d39d7fb" }
+  ],
+  "vars": {
+    "RAISON_SOCIALE": ""
+  }
+  // Secrets (jamais dans ce fichier) :
+  //   npx wrangler secret put SECRET_DESINSCRIPTION   (la même valeur que dans emailing/.env)
+  //   npx wrangler secret put JETON_SYNCHRO           (la même valeur que DESINSCRIPTION_JETON_SYNCHRO dans emailing/.env)
+}

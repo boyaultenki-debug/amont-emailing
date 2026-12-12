@@ -1,0 +1,9 @@
+# Identifiants : jamais dans git
+.env
+# Données (prospects, historique, liste de suppression, sent_log.csv)
+donnees/
+__pycache__/
+# Cache local Cloudflare (contient l'adresse du compte)
+.wrangler/
+node_modules/
+.DS_Store
